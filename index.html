@@ -519,11 +519,23 @@ In this report, we study the impact of COVID- 19 on several US states and how th
 
 <div id="ip_info" class="tabcontent">
 
-<div id="ip_info"><h2> IP Info </h2></div>
+<h2>IP Info</h2>
+
+<section aria-label="All-time visitor statistics">
+  <p id="visit-period" role="status">Loading statistics…</p>
+  <dl id="visit-overview" hidden>
+    <div><dt>Visitors (unique IPs)</dt><dd id="unique-ips"></dd></div>
+    <div><dt>Total visits</dt><dd id="total-visits"></dd></div>
+    <div><dt>Avg. visits per month</dt><dd id="monthly-visits"></dd></div>
+    <div><dt>Detected bot IPs</dt><dd id="bot-ips"></dd></div>
+    <div><dt>Bot visits</dt><dd id="bot-visits"></dd></div>
+  </dl>
+</section>
 
 <div id="ip-stats">
   <h3>Visitor details by IP</h3>
-  <input type="checkbox" id="week-cb"><label>This week only</label>
+  <label><input type="checkbox" id="week-cb"> This week only</label>
+  <label title="Identified by hostname"><input type="checkbox" id="hide-bots"> Hide search bots</label>
   <table id="ip-table" border="1">
     <thead>
       <tr>
@@ -538,6 +550,7 @@ In this report, we study the impact of COVID- 19 on several US states and how th
     </thead>
     <tbody id="ip-table-body"></tbody>
   </table>
+  <p id="no-visits" role="status" hidden>No visits match these filters.</p>
 </div>
 </div>
 
@@ -546,8 +559,8 @@ In this report, we study the impact of COVID- 19 on several US states and how th
 </script>
 
 <script>
-    const week_cb = document.getElementById("week-cb")
-    week_cb.addEventListener("change", ip_visit_summary)
+    document.getElementById("week-cb").addEventListener("change", filterVisits)
+    document.getElementById("hide-bots").addEventListener("change", filterVisits)
 </script>
 
 <div class="footer">

@@ -32,24 +32,39 @@ async function logVisit() {
     });
 }
 
-// week_cb.addEventListener("change", function() {
-//   console.log("checked")
-// })
+function visitStatistics(rows, now = new Date()) {
+  let visits = 0, botIPs = 0, botVisits = 0;
+  let first = null;
+  for (const row of rows) {
+    const count = Number(row.visit_count);
+    visits += count;
+    if (isSearchBot(row.hostname)) {
+      botIPs++;
+      botVisits += count;
+    }
+    const date = new Date(row.first_visit);
+    if (row.first_visit && Number.isFinite(date.getTime()) && (!first || date < first)) first = date;
+  }
+  const months = first
+    ? (now.getFullYear() - first.getFullYear()) * 12 + now.getMonth() - first.getMonth() + 1
+    : 0;
+  const monthly = months > 0 ? visits / months : rows.length ? null : 0;
+  return { first, visits, monthly, botIPs, botVisits };
+}
 
-function isDateInThisWeek(date) {
-  const todayObj = new Date();
-  const todayDate = todayObj.getDate();
-  const todayDay = todayObj.getDay();
-
-  // get first date of week
-  const firstDayOfWeek = new Date(todayObj.setDate(todayDate - todayDay));
-
-  // get last date of week
-  const lastDayOfWeek = new Date(firstDayOfWeek);
-  lastDayOfWeek.setDate(lastDayOfWeek.getDate() + 6);
-
-  // if date is equal or within the first and last dates of the week
-  return date >= firstDayOfWeek && date <= lastDayOfWeek;
+function showVisitStatistics(rows) {
+  const { first, visits, monthly, botIPs, botVisits } = visitStatistics(rows);
+  const period = first ? 'Since ' + first.toLocaleDateString('en-US', {month:'short', year:'numeric'}) : 'All time';
+  document.getElementById('visit-period').textContent =
+    period + ' · Includes detected bots and partial months. Filters apply to the table only.';
+  const values = {
+    'unique-ips': rows.length, 'total-visits': visits, 'monthly-visits': monthly,
+    'bot-ips': botIPs, 'bot-visits': botVisits
+  };
+  for (const [id, value] of Object.entries(values)) {
+    document.getElementById(id).textContent = value?.toLocaleString('en-US', {maximumFractionDigits: 1}) ?? '—';
+  }
+  document.getElementById('visit-overview').hidden = false;
 }
 
 function formatLocalDate(timestamp) {
@@ -64,62 +79,77 @@ function formatLocalDate(timestamp) {
 }
 
 
+// Match crawler hosts without excluding ordinary users of the same providers.
+function isSearchBot(hostname) {
+  const host = (hostname || "").toLowerCase().replace(/\.$/, "");
+  return /(^|\.)(googlebot\.com|search\.msn\.com|crawl\.yahoo\.net|applebot\.apple\.com|duckduckbot\.duckduckgo\.com|crawl\.baidu\.com|crawl\.sogou\.com|crawl\.naver\.com|petalsearch\.com)$/.test(host)
+    || /(^|\.)(spider|crawler)[\w-]*\.yandex\.(com|ru|net)$/.test(host)
+    || /(^|\.)baiduspider[\w-]*\.baidu\.(com|jp)$/.test(host)
+    || /(^|\.)rate-limited-proxy-[\w-]+\.google\.com$/.test(host);
+}
+
+function filterVisits() {
+  if (document.getElementById("visit-overview").hidden) return;
+  const weekOnly = document.getElementById("week-cb").checked;
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  start.setDate(start.getDate() - start.getDay());
+  const hide = document.getElementById("hide-bots").checked;
+  const rows = document.querySelectorAll("#ip-table-body tr[data-bot]");
+  let visible = 0;
+  for (const row of rows) {
+    row.hidden = (hide && row.dataset.bot === "true") ||
+      (weekOnly && new Date(row.dataset.lastVisit) < start);
+    if (!row.hidden) visible++;
+  }
+  document.getElementById("no-visits").hidden = visible > 0;
+}
+
+let summaryRequest = 0;
+
 async function ip_visit_summary() {
+  const request = ++summaryRequest;
+  document.getElementById("visit-overview").hidden = true;
+  document.getElementById("visit-period").textContent = "Loading statistics…";
+  document.getElementById("no-visits").hidden = true;
   const tbody = document.getElementById("ip-table-body")
-  tbody.innerHTML = '<tr><td colspan="5">Loading...</td></tr>'
+  tbody.innerHTML = '<tr><td colspan="7">Loading...</td></tr>'
   let {data, error} = await client.rpc("get_ip_visit_summary");
+  if (request !== summaryRequest) return;
   if(error) {
+    tbody.innerHTML = '<tr><td colspan="7">Could not load visits.</td></tr>'
+    document.getElementById("visit-period").textContent = "Statistics unavailable.";
     console.error("Loading visits summary: ", error)
     return;
   }
-  console.log("data=", data)
-  const week_cb = document.getElementById("week-cb")
-  console.log("week_cb:", week_cb.checked)
-  if(week_cb.checked) {
-     data = data.filter( d => isDateInThisWeek(new Date(d["last_visit"])))
-  }
-
-  // console.log("ip_visits_info=", data)
-  token = "40917692a6d38d"
+  const token = "40917692a6d38d"
   const result = await Promise.all(
     data.map(async (item) => {
       try {
         const resp = await fetch(`https://ipinfo.io/${item.ip_address}?token=${token}`);
         if(!resp.ok) {throw new Error(`HTTP ${resp.status}`)}
         const info = await resp.json()
-        return {ip:info.ip || null,
-           visit_count:item.visit_count || null,
-           first_visit: item.first_visit,
-           last_visit: item.last_visit,
-           country:info.country || null,
-           city:info.city || null,
-           hostname:info.hostname || null
-          };
-        } catch(err) {
-          console.warn(`Could not fetch info for ${item.ip}:`, err.message)
-          return {ip: null, visit_count: null,country: null,city: null,hostname: null}
-        }
-      })
-    )
-    // console.table(result)
-    tbody.innerHTML = ''
-    result.forEach(row => {
-      const tr = document.createElement("tr")
-      tr.innerHTML = `
-        <td> ${row.ip}</td>
-        <td> ${row.visit_count}</td>
-        <td> ${formatLocalDate(row["first_visit"])}</td>
-        <td> ${formatLocalDate(row["last_visit"])}</td>
-        <td> ${row.country}</td>
-        <td> ${row.city}</td>
-        <td> ${row.hostname}</td>
-      `;
-      tbody.appendChild(tr)
-      
-    });
-
+        return {...item, country: info.country, city: info.city, hostname: info.hostname};
+      } catch (err) {
+        console.warn("Could not fetch IP info:", err.message);
+        return item;
+      }
+    })
+  );
+  if (request !== summaryRequest) return;
+  showVisitStatistics(result);
+  tbody.replaceChildren();
+  for (const row of result) {
+    const tr = tbody.insertRow();
+    tr.dataset.lastVisit = row.last_visit;
+    tr.dataset.bot = String(isSearchBot(row.hostname));
+    for (const value of [row.ip_address, row.visit_count, formatLocalDate(row.first_visit),
+      formatLocalDate(row.last_visit), row.country, row.city, row.hostname]) {
+      tr.insertCell().textContent = value ?? "—";
+    }
+  }
+  filterVisits();
 }
-
 
 // opend particular tab
 function openPage(evt, tabName) {
