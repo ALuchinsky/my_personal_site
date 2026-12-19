@@ -1,7 +1,45 @@
-// test
-const supabaseUrl = 'https://dqdzbdthybbkywstlkjl.supabase.co';
-const supabaseKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRxZHpiZHRoeWJia3l3c3Rsa2psIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjI0ODY0MDcsImV4cCI6MjA3ODA2MjQwN30.WuvsqMWl90dwfvZ1MXjXH8PKtFSlJ7fHH9kGKo_apRU';
-const client = window.supabase.createClient(supabaseUrl, supabaseKey);
+// Firebase configuration
+const firebaseConfig = {
+    apiKey: "AIzaSyD_VXaSOcws9EL41Qr3p-1bpRWQBdHSa-I",
+    authDomain: "my-personal-site-77025.firebaseapp.com",
+    projectId: "my-personal-site-77025",
+    storageBucket: "my-personal-site-77025.firebasestorage.app",
+    messagingSenderId: "485846355132",
+    appId: "1:485846355132:web:eacb1ce8eb04b820e454b9"
+};
+
+// Initialize Firebase
+firebase.initializeApp(firebaseConfig);
+
+// Initialize Firestore
+const db = firebase.firestore();
+
+// Initialize Firebase Authentication
+const auth = firebase.auth();
+
+// Google authentication
+async function signInWithGoogle() {
+    const provider = new firebase.auth.GoogleAuthProvider();
+
+    try {
+        const result = await auth.signInWithPopup(provider);
+        const user = result.user;
+
+        console.log("Signed in successfully!");
+        console.log("Name:", user.displayName);
+        console.log("Email:", user.email);
+        console.log("UID:", user.uid);
+
+    } catch (error) {
+        console.error("Authentication error:", error);
+    }
+}
+
+// Sign out
+async function signOutGoogle() {
+    await auth.signOut();
+    console.log("Signed out successfully");
+}
 
 async function getPublicIP() {
   const res = await fetch("https://api64.ipify.org?format=json");
@@ -9,28 +47,27 @@ async function getPublicIP() {
   return data.ip;
 }
 
+// Log a visit to Firebase
+async function logVisitFirebase() {
+    try {
+        const ip = await getPublicIP();
 
-getPublicIP().then( (ip) => console.log("ip=", ip))
+        const docRef = await db.collection("visits").add({
+            ip_address: ip,
+            created_at: firebase.firestore.FieldValue.serverTimestamp()
+        });
 
-async function logVisit() {
-    ip = "unknown";
-    getPublicIP().then(ip => {
-        console.log("Your IP is:", ip);
-        return ip;
-    })
-    .then(async (ip) => {
-    await client
-        .from("visits")
-        .insert([{ ip_address: ip, created_at: new Date().toISOString()}])
-        .then(({ data, error }) => {
-            if (error) {
-                console.error("Error logging visit:", error);
-            } else {
-                console.log('Visit logged successfully ip:', ip);
-            }
-        })        
-    });
+        console.log("Visit logged successfully to Firebase");
+        console.log("Document ID:", docRef.id);
+
+        return docRef.id;
+
+    } catch (error) {
+        console.error("Firebase logging error:", error.message);
+        throw error;
+    }
 }
+
 
 function visitStatistics(rows, now = new Date()) {
   let visits = 0, botIPs = 0, botVisits = 0;
@@ -51,6 +88,55 @@ function visitStatistics(rows, now = new Date()) {
   const monthly = months > 0 ? visits / months : rows.length ? null : 0;
   return { first, visits, monthly, botIPs, botVisits };
 }
+
+// Get visitor summary from Firebase
+async function getFirebaseVisitSummary() {
+    const snapshot = await db.collection("visits").get({ source: "server" });
+
+    // Reuse the visitor data even if publishing the statistics fails.
+    try {
+        await saveFirebaseStats(snapshot);
+        await updateStat();
+    } catch (error) {
+        console.error("Statistics refresh failed:", error);
+    }
+
+    const visitors = new Map();
+
+    snapshot.forEach(doc => {
+        const data = doc.data();
+
+        if (!data.ip_address || !data.created_at) return;
+
+        const ip = data.ip_address;
+        const date = data.created_at.toDate();
+
+        if (!visitors.has(ip)) {
+            visitors.set(ip, {
+                ip_address: ip,
+                visit_count: 1,
+                first_visit: date,
+                last_visit: date
+            });
+        } else {
+            const visitor = visitors.get(ip);
+
+            visitor.visit_count++;
+
+            if (date < visitor.first_visit) {
+                visitor.first_visit = date;
+            }
+
+            if (date > visitor.last_visit) {
+                visitor.last_visit = date;
+            }
+        }
+    });
+
+    return Array.from(visitors.values())
+        .sort((a, b) => b.last_visit - a.last_visit);
+}
+
 
 function showVisitStatistics(rows) {
   const { first, visits, monthly, botIPs, botVisits } = visitStatistics(rows);
@@ -114,14 +200,43 @@ async function ip_visit_summary() {
   document.getElementById("no-visits").hidden = true;
   const tbody = document.getElementById("ip-table-body")
   tbody.innerHTML = '<tr><td colspan="7">Loading...</td></tr>'
-  let {data, error} = await client.rpc("get_ip_visit_summary");
-  if (request !== summaryRequest) return;
-  if(error) {
-    tbody.innerHTML = '<tr><td colspan="7">Could not load visits.</td></tr>'
-    document.getElementById("visit-period").textContent = "Statistics unavailable.";
-    console.error("Loading visits summary: ", error)
-    return;
+
+  // Load visitor information from Firebase
+  let data;
+
+  try {
+      // Wait for Firebase authentication to initialize
+      const user = await new Promise((resolve, reject) => {
+          const unsubscribe = auth.onAuthStateChanged(user => {
+              unsubscribe();
+              resolve(user);
+          }, reject);
+      });
+
+      if (!user) {
+          throw new Error("Please sign in as administrator.");
+      }
+
+      console.log("Authenticated user:", user.email);
+      data = await getFirebaseVisitSummary();
+
+      if (request !== summaryRequest) return;
+
+      console.log("Firebase unique visitors:", data.length);
+
+  } catch (error) {
+      if (request !== summaryRequest) return;
+
+      tbody.innerHTML =
+          '<tr><td colspan="7">Administrator access required.</td></tr>';
+
+      document.getElementById("visit-period").textContent =
+          "Statistics unavailable.";
+
+      console.error("Loading Firebase visits:", error);
+      return;
   }
+
   const token = "40917692a6d38d"
   const result = await Promise.all(
     data.map(async (item) => {
@@ -187,25 +302,94 @@ window.addEventListener("DOMContentLoaded", async() => {
     const params = new URLSearchParams(window.location.search)
     const tab = params.get("tab") || "Home"
     openPage(null, tab)
-     if (!sessionStorage.getItem('visitLogged')) {
-        await logVisit();
-        sessionStorage.setItem('visitLogged', 'true');
+    // Automatically register visits in Firebase
+    if (!sessionStorage.getItem('visitLogged')) {
+        try {
+            await logVisitFirebase();
+            sessionStorage.setItem('visitLogged', 'true');
+        } catch (error) {
+            console.error("Could not register visit:", error);
+        }
     }
-
     await updateStat();
 })
 
-
-
-async function updateStat() {
-    const {data, error} = await client.rpc("get_visit_stats");
-    if(error) {
-        console.error("Loading data", error);
-        return;
+// Calculate and save public visitor statistics
+async function saveFirebaseStats(snapshot = null) {
+    if (!snapshot) {
+        snapshot = await db.collection("visits").get();
     }
-    console.log("data = ", data)
-    result = data[0]
-    document.getElementById("visitors-counter").innerText = 
-        `Total: ${result.total_count}, This week: ${result.this_week_count}, Unique IPs: ${result.unique_count}, Unique this week: ${result.unique_this_week_count}`;
+
+    const uniqueIPs = new Set();
+    const uniqueWeeklyIPs = new Set();
+
+    let totalCount = 0;
+    let weeklyCount = 0;
+
+    // Beginning of the current week (Sunday)
+    const weekStart = new Date();
+    weekStart.setHours(0, 0, 0, 0);
+    weekStart.setDate(weekStart.getDate() - weekStart.getDay());
+
+    snapshot.forEach(doc => {
+        const data = doc.data();
+
+        if (!data.ip_address || !data.created_at) return;
+
+        const date = data.created_at.toDate();
+
+        totalCount++;
+        uniqueIPs.add(data.ip_address);
+
+        if (date >= weekStart) {
+            weeklyCount++;
+            uniqueWeeklyIPs.add(data.ip_address);
+        }
+    });
+
+    const stats = {
+        total_count: totalCount,
+        this_week_count: weeklyCount,
+        unique_count: uniqueIPs.size,
+        unique_this_week_count: uniqueWeeklyIPs.size,
+        updated_at: firebase.firestore.FieldValue.serverTimestamp()
+    };
+
+    await db.collection("statistics")
+        .doc("global")
+        .set(stats);
+
+    console.log("Statistics saved successfully");
+    console.table(stats);
 }
 
+
+// Display public visitor statistics from Firebase
+async function updateStat() {
+    try {
+        const doc = await db.collection("statistics")
+            .doc("global")
+            .get();
+
+        if (!doc.exists) {
+            console.log("Statistics not available");
+            return;
+        }
+
+        const result = doc.data();
+
+        document.getElementById("visitors-counter").innerText =
+            `Total: ${result.total_count}, ` +
+            `This week: ${result.this_week_count}, ` +
+            `Unique IPs: ${result.unique_count}, ` +
+            `Unique this week: ${result.unique_this_week_count}`;
+
+        console.log("Firebase statistics loaded successfully");
+
+    } catch (error) {
+        console.error("Error loading statistics:", error);
+
+        document.getElementById("visitors-counter").innerText =
+            "Statistics unavailable";
+    }
+}
