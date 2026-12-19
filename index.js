@@ -17,28 +17,45 @@ const db = firebase.firestore();
 // Initialize Firebase Authentication
 const auth = firebase.auth();
 
-// Google authentication
-async function signInWithGoogle() {
-    const provider = new firebase.auth.GoogleAuthProvider();
-
-    try {
-        const result = await auth.signInWithPopup(provider);
-        const user = result.user;
-
-        console.log("Signed in successfully!");
-        console.log("Name:", user.displayName);
-        console.log("Email:", user.email);
-        console.log("UID:", user.uid);
-
-    } catch (error) {
-        console.error("Authentication error:", error);
-    }
+function signInWithGoogle() {
+  return auth.signInWithPopup(new firebase.auth.GoogleAuthProvider());
 }
 
-// Sign out
-async function signOutGoogle() {
-    await auth.signOut();
-    console.log("Signed out successfully");
+function signOutGoogle() {
+  return auth.signOut();
+}
+
+function setupAuthButtons() {
+  const login = document.getElementById("login");
+  const logout = document.getElementById("logout");
+  const message = document.getElementById("auth-message");
+
+  async function runAction(button, action) {
+    button.disabled = true;
+    message.textContent = "";
+    try {
+      await action();
+    } catch (error) {
+      if (error.code === "auth/popup-blocked") {
+        message.textContent = "Allow pop-ups for this site and try logging in again.";
+      } else if (error.code !== "auth/popup-closed-by-user") {
+        message.textContent = button === login
+          ? "Could not log in. Please try again."
+          : "Could not log out. Please try again.";
+      }
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  login.addEventListener("click", () => runAction(login, signInWithGoogle));
+  logout.addEventListener("click", () => runAction(logout, signOutGoogle));
+  auth.onAuthStateChanged(user => {
+    login.hidden = !!user;
+    logout.hidden = !user;
+    message.textContent = "";
+    return updateIPAccess(user);
+  });
 }
 
 async function getPublicIP() {
@@ -194,6 +211,7 @@ function filterVisits() {
 let summaryRequest = 0;
 
 async function ip_visit_summary() {
+  if (!canViewIPInfo()) return;
   const request = ++summaryRequest;
   document.getElementById("visit-overview").hidden = true;
   document.getElementById("visit-period").textContent = "Loading statistics…";
@@ -205,19 +223,6 @@ async function ip_visit_summary() {
   let data;
 
   try {
-      // Wait for Firebase authentication to initialize
-      const user = await new Promise((resolve, reject) => {
-          const unsubscribe = auth.onAuthStateChanged(user => {
-              unsubscribe();
-              resolve(user);
-          }, reject);
-      });
-
-      if (!user) {
-          throw new Error("Please sign in as administrator.");
-      }
-
-      console.log("Authenticated user:", user.email);
       data = await getFirebaseVisitSummary();
 
       if (request !== summaryRequest) return;
@@ -266,11 +271,51 @@ async function ip_visit_summary() {
   filterVisits();
 }
 
-// opend particular tab
+let adminUid = null;
+let accessCheck = 0;
+
+function canViewIPInfo() {
+  return adminUid !== null && auth.currentUser?.uid === adminUid;
+}
+
+async function updateIPAccess(user) {
+  const check = ++accessCheck;
+  const link = document.getElementById("ip-info-link");
+  adminUid = null;
+  link.hidden = true;
+
+  // Discard private rows and invalidate pending lookups on account changes.
+  ++summaryRequest;
+  document.getElementById("ip-table-body").replaceChildren();
+  document.getElementById("visit-overview").hidden = true;
+  document.querySelectorAll("#visit-overview dd").forEach(el => el.textContent = "");
+  document.getElementById("visit-period").textContent = "";
+  if (document.getElementById("ip_info").style.display === "block") {
+    openPage(null, "Home");
+  }
+  if (!user) return;
+
+  try {
+    // Only the admin UID can read visits. Never authorize from cached data.
+    await db.collection("visits").limit(1).get({ source: "server" });
+  } catch (error) {
+    if (error.code !== "permission-denied") console.warn("IP Info access check failed", error);
+    return;
+  }
+  if (check !== accessCheck || auth.currentUser?.uid !== user.uid) return;
+
+  adminUid = user.uid;
+  link.hidden = false;
+  if (new URLSearchParams(window.location.search).get("tab") === "ip_info") {
+    openPage(null, "ip_info");
+  }
+}
+
 function openPage(evt, tabName) {
   var i, tabcontent, tablinks;
   console.log("openPage called with tabName: '" + tabName + "'");
-  if(tabName == "ip_info") {
+  if (tabName === "ip_info" && !canViewIPInfo()) tabName = "Home";
+  if (tabName === "ip_info") {
     ip_visit_summary();
   }
 
@@ -291,7 +336,7 @@ function openPage(evt, tabName) {
   } else {
     // Automatically mark the correct button active if evt is null (on load)
     for (i = 0; i < tablinks.length; i++) {
-      if (tablinks[i].textContent === tabName) {
+      if ((tablinks[i].dataset.tab || tablinks[i].textContent) === tabName) {
         tablinks[i].classList.add("active");
       }
     }
@@ -302,6 +347,7 @@ window.addEventListener("DOMContentLoaded", async() => {
     const params = new URLSearchParams(window.location.search)
     const tab = params.get("tab") || "Home"
     openPage(null, tab)
+    setupAuthButtons();
     // Automatically register visits in Firebase
     if (!sessionStorage.getItem('visitLogged')) {
         try {

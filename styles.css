@@ -146,3 +146,19 @@
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
+
+.tab .auth-button {
+  float: right;
+  color: #994000;
+  font-weight: 600;
+}
+
+.tab .auth-button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+
+#auth-message:not(:empty) {
+  margin-top: 8px;
+  color: #933619;
+}
